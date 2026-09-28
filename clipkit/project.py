@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from .util import read_json, write_json, stable_hash
+from .util import LIBRARY, read_json, write_json, stable_hash
 
 SCHEMA = 2
 SHARED_KEYS = ("title", "sources", "style", "captions")
@@ -102,6 +102,9 @@ class Project:
         return p if p.is_absolute() else self.root / p
 
     def media_path(self, path):
+        """Project-relative, absolute, or "lib:<path>" inside the shared library."""
+        if path.startswith("lib:"):
+            return LIBRARY / path[4:]
         p = Path(path).expanduser()
         return p if p.is_absolute() else self.root / p
 

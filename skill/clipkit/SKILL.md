@@ -78,7 +78,12 @@ existing number + 1 (ids are unique per variant).
   same overlay on both clips.
 - Music: `variants.<name>.music: [{"file": "track.mp3", "gain": -16, "duck": -12}]`; per clip
   `"music": "duck" | "full" | "off"` (default duck for speech, full for silent/fast-forward).
-  You cannot create music – ask the user for a track file.
+  Shared material lives in `~/clipkit-library` (`music/`, credits in `music/CREDITS.md`); reference it
+  as `"file": "lib:music/Chill Wave.mp3"`. Prefer tracks longer than the video (loops are hard
+  cuts). Check levels after rendering: music-only passages ~4–6 dB below speech (measure with
+  loudnorm on `.clipkit/work/audio_<variant>_preview.wav`). Tell the user about attribution
+  requirements (CC BY → credit line in the description). You cannot create music; new tracks
+  can come from incompetech.com (catalog: `https://incompetech.com/music/royalty-free/pieces.json`).
 - Per-variant settings: `output` (e.g. 3840×2160 for a 4K master), `captions.enabled`,
   `style` overrides.
 

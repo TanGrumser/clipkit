@@ -42,6 +42,8 @@ def render(project, mode="preview", jobs=3, out=None, variant=None):
     edit = project.load(variant)
     variant = edit["variant"]
     errs = validate(edit)
+    errs += [f"music file not found: {m['file']}" for m in edit.get("music", [])
+             if "file" in m and not project.media_path(m["file"]).exists()]
     if errs:
         raise SystemExit("edit.json invalid:\n  " + "\n  ".join(errs))
     with render_lock(project):

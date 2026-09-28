@@ -9,6 +9,7 @@ import urllib.request
 from pathlib import Path
 
 CACHE_HOME = Path(os.environ.get("CLIPKIT_HOME", Path.home() / ".cache" / "clipkit"))
+LIBRARY = Path(os.environ.get("CLIPKIT_LIBRARY", Path.home() / "clipkit-library"))  # shared music, sounds, snippets
 MODELS = {
     "whisper": ("ggml-large-v3-turbo.bin",
                 "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin"),
