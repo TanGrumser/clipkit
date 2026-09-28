@@ -102,7 +102,8 @@ def _font(path, index, size):
 def text_card(text, path, style, scale, kind="caption"):
     """Rounded dark box with white text; returns the image size."""
     cs = style["captions"]
-    size = round((cs["size"] if kind == "caption" else style["labels"]["size"]) * scale)
+    size = round({"caption": cs["size"], "label": style["labels"]["size"],
+                  "overlay": style["overlays"]["size"]}[kind] * scale)
     font = _font(cs["font"], cs["font_index"], size)
     d = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     x0, y0, x1, y1 = d.textbbox((0, 0), text, font=font)

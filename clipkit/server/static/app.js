@@ -1,6 +1,7 @@
 const $ = (s) => document.querySelector(s);
 const video = $("#video");
-const S = { data: null, zoom: 1, sel: null, tab: "open", loadedVersion: null, replyOpen: null, focus: null };
+const S = { data: null, zoom: 1, sel: null, tab: "open", loadedVersion: null, replyOpen: null, focus: null,
+  general: false, variant: new URLSearchParams(location.search).get("variant") };
 const LAYOUT_COLORS = {
   "full": "var(--l-full)", "screen-only": "var(--l-full)", "screen-main": "var(--l-screen-main)",
   "cam-main": "var(--l-cam-main)", "cam-only": "var(--l-cam-only)",
@@ -27,17 +28,25 @@ const pps = () => ($("#scroller").clientWidth / Math.max(1, duration())) * S.zoo
 
 // ---- loading ------------------------------------------------------------------------
 async function load() {
-  S.data = await api("/api/state");
-  const v = tl()?.version;
+  try {
+    S.data = await api(`/api/state${S.variant ? `?variant=${encodeURIComponent(S.variant)}` : ""}`);
+  } catch (err) {
+    if (!S.variant) throw err;
+    S.variant = null;  // variant deleted meanwhile: fall back to the active one
+    return load();
+  }
+  S.variant = S.data.variant.name;
+  const v = tl() ? `${S.variant}@${tl().version}` : null;
   if (v && v !== S.loadedVersion) {
     const t = video.currentTime, playing = !video.paused;
-    video.src = `/media/preview.mp4?v=${v}`;
+    video.src = `/media/${encodeURIComponent(S.variant)}/preview.mp4?v=${tl().version}`;
     video.addEventListener("loadedmetadata", () => {
       video.currentTime = Math.min(t, video.duration || t);
       if (playing) video.play();
     }, { once: true });
     S.loadedVersion = v;
   }
+  if (!tl()) { video.removeAttribute("src"); video.load(); S.loadedVersion = null; }
   $("#empty").classList.toggle("hidden", !!tl());
   renderAll();
 }
@@ -53,8 +62,11 @@ function renderAll() {
 function renderHeader() {
   const d = S.data;
   $("#title").textContent = d.project.title || "";
-  $("#version").textContent = `v${d.project.version}`;
-  const st = d.status || {}, el = $("#status");
+  $("#version").textContent = `v${d.variant.version}`;
+  $("#variant").innerHTML = d.variants.map((v) => `<option value="${esc(v.name)}" ${v.name === S.variant ? "selected" : ""}>${esc(v.name)} · v${v.version}${v.name === d.project.active ? " ★" : ""}</option>`).join("");
+  const cur = d.variants.find((v) => v.name === S.variant);
+  $("#variant").title = cur?.forked_from ? `dupliziert aus ${cur.forked_from.variant} v${cur.forked_from.version}` : "Variante";
+  const st = (d.status && d.status.variant === S.variant) ? d.status : {}, el = $("#status");
   el.className = "pill status";
   el.title = "";
   if (st.state === "rendering") {
@@ -64,7 +76,7 @@ function renderHeader() {
     el.classList.add("error");
     el.textContent = "Render-Fehler";
     el.title = st.message || "";
-  } else if (tl() && tl().version < d.project.version) {
+  } else if (tl() && tl().version < d.variant.version) {
     el.classList.add("rendering");
     el.textContent = `Vorschau veraltet (v${tl().version})`;
   } else if (tl()) {
@@ -120,14 +132,20 @@ function drawWave(W) {
 }
 
 function anchorTime(a) {
-  if (a.type === "range") return [a.start, a.end];
+  if (a.type === "general") return [null, null];
+  if (a.type === "range") {
+    // follow the clips the range was drawn on, so marks survive later edits
+    const f = a.from && clips().find((c) => c.id === a.from.clip), t = a.to && clips().find((c) => c.id === a.to.clip);
+    if (f && t) return [f.start + a.from.at, Math.max(f.start + a.from.at, t.start + a.to.at)];
+    return [a.start, a.end];
+  }
   const c = clips().find((c) => c.id === a.clip);
   return c ? [c.start + (a.at || 0), null] : [null, null];
 }
 
 function renderMarks() {
   const px = pps();
-  $("#marks").innerHTML = S.data.comments.comments.filter((c) => c.status !== "wontfix").map((c) => {
+  $("#marks").innerHTML = myComments().filter((c) => c.status !== "wontfix").map((c) => {
     const [a, b] = anchorTime(c.anchor);
     if (a === null) return "";
     const w = b !== null ? Math.max(4, (b - a) * px) : 6;
@@ -219,16 +237,21 @@ $("#inspector").addEventListener("click", async (e) => {
   const [edge, delta] = b.dataset.trim.split(":");
   const c = clipAt(video.currentTime);
   b.disabled = true;
-  try { await api("/api/trim", "POST", { clip: c.id, edge, delta: parseFloat(delta) }); }
+  try { await api("/api/trim", "POST", { variant: S.variant, clip: c.id, edge, delta: parseFloat(delta) }); }
   catch (err) { alert(err.message); }
   b.disabled = false;
 });
 
 // ---- comments -------------------------------------------------------------------------------
+const myComments = () => S.data.comments.comments.filter((c) => (c.variant || S.data.project.active) === S.variant);
+
 function currentAnchor() {
+  if (S.general) return { type: "general" };
   if (S.sel) {
     const ids = clips().filter((c) => c.end > S.sel.start && c.start < S.sel.end).map((c) => c.id);
-    return { type: "range", start: +S.sel.start.toFixed(2), end: +S.sel.end.toFixed(2), clips: ids, version: tl()?.version };
+    const rel = (t) => { const c = clipAt(t); return { clip: c.id, at: +(t - c.start).toFixed(2) }; };
+    return { type: "range", start: +S.sel.start.toFixed(2), end: +S.sel.end.toFixed(2), clips: ids,
+      from: rel(S.sel.start), to: rel(Math.max(S.sel.start, S.sel.end - 0.001)), version: tl()?.version };
   }
   const c = clipAt(video.currentTime);
   return c ? { type: "clip", clip: c.id, at: +(video.currentTime - c.start).toFixed(2) } : null;
@@ -236,20 +259,24 @@ function currentAnchor() {
 
 function anchorLabel(a) {
   if (!a) return "—";
+  if (a.type === "general") return "Ganzes Video";
   if (a.type === "range") return `Bereich ${fmt(a.start)}–${fmt(a.end)}`;
   return `Clip ${a.clip} (+${(a.at || 0).toFixed(1)} s)`;
 }
 
 function renderAnchor() {
   $("#anchor").textContent = anchorLabel(currentAnchor());
-  $("#clearSel").classList.toggle("hidden", !S.sel);
+  $("#anchor").classList.toggle("general", S.general);
+  $("#general").classList.toggle("on", S.general);
+  $("#clearSel").classList.toggle("hidden", !S.sel || S.general);
 }
 
 async function addComment() {
   const text = $("#text").value.trim(), anchor = currentAnchor();
   if (!text || !anchor) return;
-  await api("/api/comments", "POST", { text, anchor });
+  await api("/api/comments", "POST", { variant: S.variant, text, anchor });
   $("#text").value = "";
+  S.general = false;
   S.tab = "open";
   await load();
 }
@@ -261,15 +288,17 @@ function renderList(highlight) {
   const list = $("#list");
   if (S.tab === "history") {
     const h = [...(S.data.history || [])].reverse();
+    const fr = S.data.variants.find((v) => v.name === S.variant)?.forked_from;
     list.innerHTML = h.map((x) => `<div class="hist"><span class="v">v${x.version}</span><span class="muted">${x.author === "user" ? "Du" : "Claude"} · ${new Date(x.time * 1000).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })}</span><div>${esc(x.note) || '<span class="muted">—</span>'}</div></div>`).join("") || `<div class="empty-list">Noch kein Verlauf.</div>`;
+    if (fr) list.innerHTML += `<div class="hist muted">Dupliziert aus <b>${esc(fr.variant)}</b> v${fr.version}</div>`;
     return;
   }
   const doneSet = ["done", "wontfix"];
-  const items = S.data.comments.comments.filter((c) => (S.tab === "done") === doneSet.includes(c.status)).reverse();
+  const items = myComments().filter((c) => (S.tab === "done") === doneSet.includes(c.status)).reverse();
   list.innerHTML = items.map((c) => `
     <div class="card" data-cid="${c.id}" style="${c.id === highlight ? "border-color:var(--accent)" : ""}">
       <div class="top"><span class="badge ${c.status}">${STATUS_DE[c.status] || c.status}</span>
-        <span class="chip">${esc(anchorLabel(c.anchor))}</span>
+        <span class="chip ${c.anchor.type === "general" ? "general" : ""}">${esc(anchorLabel(c.anchor))}</span>
         <span class="muted">${c.round ? `Runde ${c.round}` : ""}</span><span class="spacer"></span><span class="muted">${c.id}</span></div>
       <div class="body">${esc(c.text)}</div>
       ${c.replies.map((r) => `<div class="reply"><b>${r.author === "user" ? "Du" : "Claude"}${r.version ? ` · v${r.version}` : ""}:</b> ${esc(r.text)}</div>`).join("")}
@@ -309,7 +338,28 @@ $("#submit").addEventListener("click", async () => {
   await load();
   alert(`Runde ${r.round} mit ${r.comments.length} Kommentar(en) abgeschickt.\nSag Claude im Terminal „weiter“.`);
 });
-$("#rerender").addEventListener("click", () => api("/api/render", "POST"));
+$("#rerender").addEventListener("click", () => api("/api/render", "POST", { variant: S.variant }));
+$("#general").addEventListener("click", () => { S.general = !S.general; renderAnchor(); $("#text").focus(); });
+
+function switchVariant(name) {
+  S.variant = name;
+  S.sel = null;
+  S.focus = null;
+  S.replyOpen = null;
+  const u = new URL(location.href);
+  u.searchParams.set("variant", name);
+  history.replaceState(null, "", u);
+  load();
+}
+$("#variant").addEventListener("change", (e) => switchVariant(e.target.value));
+$("#fork").addEventListener("click", async () => {
+  const name = prompt(`Neue Variante aus „${S.variant}“ – Name (z. B. youtube, v2-kurz):`);
+  if (!name) return;
+  try {
+    const r = await api("/api/variants", "POST", { from: S.variant, name: name.trim().toLowerCase() });
+    switchVariant(r.name);
+  } catch (err) { alert(err.message); }
+});
 $("#zoomIn").addEventListener("click", () => { S.zoom = Math.min(40, S.zoom * 1.6); renderTimeline(); });
 $("#zoomOut").addEventListener("click", () => { S.zoom = Math.max(1, S.zoom / 1.6); renderTimeline(); });
 

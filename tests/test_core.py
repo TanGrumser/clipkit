@@ -1,6 +1,7 @@
 from clipkit import comments as cm
 from clipkit.captions import align_text, apply_replacements, chunk
-from clipkit.project import map_time, timeline, validate
+from clipkit.project import Project, map_time, resolve, timeline, upgrade, validate
+from clipkit.render.audio import clip_music_level
 
 EDIT = {
     "output": {"fps": 30},
@@ -52,9 +53,43 @@ def test_replacements_and_chunking():
 
 def test_comment_round_flow():
     data = {"round": 1, "comments": []}
-    cm.add(data, "zu lang", {"type": "clip", "clip": "c01", "at": 1})
+    cm.add(data, "zu lang", {"type": "clip", "clip": "c01", "at": 1}, "main")
     n, ids = cm.submit_round(data)
     assert n == 1 and ids == ["k1"] and data["round"] == 2
     cm.reply(data, "k1", "gekürzt", "done", version=4)
     c = data["comments"][0]
     assert c["status"] == "done" and c["replies"][0]["version"] == 4
+
+
+def test_general_comment_anchor():
+    assert "general" in cm.describe_anchor(EDIT, {"type": "general"})
+
+
+def test_upgrade_and_resolve_variants():
+    raw = upgrade({"title": "t", "sources": EDIT["sources"], "output": {"fps": 30, "width": 1920, "height": 1080},
+                   "clips": EDIT["clips"], "version": 4, "captions": {"enabled": True}})
+    assert raw["active"] == "main" and raw["variants"]["main"]["version"] == 4
+    raw["variants"]["main"]["captions"] = {"enabled": False}
+    r = resolve(raw, "main")
+    assert r["captions"]["enabled"] is False and r["clips"] is raw["variants"]["main"]["clips"]
+
+
+def test_fork_and_versions(tmp_path):
+    p = Project(tmp_path)
+    raw = upgrade({"title": "t", "sources": EDIT["sources"], "output": {"fps": 30, "width": 1920, "height": 1080},
+                   "clips": [dict(c) for c in EDIT["clips"]]})
+    p.save_raw(raw, note="init")
+    p.fork(raw, "main", "youtube")
+    raw = p.load_raw()
+    raw["variants"]["youtube"]["clips"].pop(0)
+    bumped = p.save_raw(raw, note="drop intro")
+    assert bumped == {"youtube": 2}
+    assert len(p.load("main")["clips"]) == 2 and len(p.load("youtube")["clips"]) == 1
+    assert p.save_raw(p.load_raw()) == {}
+
+
+def test_music_levels():
+    assert clip_music_level({"mute": True}) == "full"
+    assert clip_music_level({"speed": 5}) == "full"
+    assert clip_music_level({}) == "duck"
+    assert clip_music_level({"music": "off"}) == "off"

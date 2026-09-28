@@ -39,11 +39,14 @@ My Video/
 ├── *.mov                 your recordings (never modified)
 ├── edit.json             the timeline – single source of truth
 ├── comments.json         review comments and Claude's replies
-├── history.json          version log (shown in the UI)
-├── renders/              preview.mp4, timeline.json, final_vN.mp4
-├── .clipkit/             caches: proxies, audio, transcripts, segments
-└── .git/                 every version is a commit (media is ignored)
+├── history.json          version log per variant (shown in the UI)
+├── renders/<variant>/    preview.mp4, timeline.json, final_vN.mp4
+└── .clipkit/             caches: proxies, audio, transcripts, segments
 ```
+
+`edit.json` contains one or more **variants** – independent timelines over the same
+sources (e.g. `reddit` and `youtube`, or `v2` before a bigger change). They replace
+version control: duplicate a variant in the UI or with `clipkit fork NAME`, switch in the UI.
 
 ## Commands
 
@@ -55,6 +58,7 @@ My Video/
 | `clipkit transcribe --print` | transcripts |
 | `clipkit sheet SRC` / `frame SRC T` | look at footage |
 | `clipkit energy/gaps/say/edges` | find and verify cut points |
+| `clipkit variants` / `fork NAME` / `use NAME` | list, duplicate, activate variants (`-V NAME` for any command) |
 | `clipkit render [-m note] [--final]` | render (per-clip cache, only changed clips re-render) |
 | `clipkit verify` | fragments, long pauses and repeated words at cuts |
 | `clipkit serve --open` | review UI (prints the URL, default port 4410) |

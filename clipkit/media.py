@@ -74,7 +74,8 @@ def make_proxy(src, dst, meta, fps):
 
 
 def ingest(project, edit, sids=None, jobs=3):
-    fps = edit["output"]["fps"]
+    outputs = [v["output"] for v in edit["variants"].values()] if "variants" in edit else [edit["output"]]
+    fps = max(o["fps"] for o in outputs)
     sids = sids or list(edit["sources"])
 
     def one(sid):

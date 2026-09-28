@@ -9,6 +9,11 @@ The user drops recordings into a folder and wants a finished edit. You do the ed
 the user only reviews in the web UI (comments, tiny trims). `edit.json` is the single
 source of truth; the UI and every render derive from it. Talk to the user in German.
 
+`edit.json` holds shared `sources` and one or more **variants** – independent timelines
+(e.g. `reddit`, `youtube`, `v2-kurz`). Variants are the versioning: duplicate one before a
+bigger change (`clipkit fork NAME`) instead of overwriting. No git in project folders.
+Commands work on the active variant (`clipkit use NAME`) or `clipkit -V NAME <cmd>`.
+
 Tool repo: `~/Projects/clipkit` (CLI `clipkit`, schema in `docs/schema.md`).
 
 ## 1. Start a new edit
@@ -64,7 +69,18 @@ Rules that matter:
 See `~/Projects/clipkit/docs/schema.md`. Essentials per clip:
 `id` (stable, never renumber existing clips), `source`, `in`, `out`, `layout`
 (`full` | `screen-main` | `cam-main` | `cam-only`), `camera` (synced source) when the
-layout needs one, optional `speed`, `mute`, `fade`, `label`, `captions`, `why`.
+layout needs one, optional `speed`, `mute`, `fade`, `label`, `captions`, `overlays`,
+`music`, `why`. Edit variant clips at `variants.<name>.clips`; new clip ids via the highest
+existing number + 1 (ids are unique per variant).
+
+- Text notes on screen: `overlays: [{"text": "…", "start": s, "end": e, "position": "top"}]`
+  (clip-local seconds; positions `top|middle|bottom[-left|-right]`). To span a cut, put the
+  same overlay on both clips.
+- Music: `variants.<name>.music: [{"file": "track.mp3", "gain": -16, "duck": -12}]`; per clip
+  `"music": "duck" | "full" | "off"` (default duck for speech, full for silent/fast-forward).
+  You cannot create music – ask the user for a track file.
+- Per-variant settings: `output` (e.g. 3840×2160 for a 4K master), `captions.enabled`,
+  `style` overrides.
 
 - Set `framing` on camera sources (normalized `main` and `pip` crop boxes); check with
   `clipkit render` + `clipkit frame preview <t>`.
@@ -76,11 +92,11 @@ layout needs one, optional `speed`, `mute`, `fade`, `label`, `captions`, `why`.
 ## 5. Render, check, hand over
 
 ```bash
-clipkit render -m "what changed"   # preview (960x540); bumps version + git commit
+clipkit render -m "what changed"   # preview (960x540) of the active variant; bumps its version
 clipkit verify                     # fragments, long pauses, repeated words at cuts
 clipkit timeline                   # clip list with positions
 clipkit sheet preview --every 6    # look at the result
-clipkit serve --open               # review UI on prints its URL (default port 4410; run in background)
+clipkit serve --open               # review UI, prints its URL (default port 4410; run in background)
 ```
 
 Fix everything `verify` reports that is real before handing over. Then tell the user the
@@ -91,8 +107,11 @@ URL and give a short summary of the structure.
 The user writes comments in the UI and presses "Runde abschicken", then says "weiter".
 
 ```bash
-clipkit comments          # open comments with anchors resolved to clips/source times
+clipkit comments          # open comments of all variants, anchors resolved to clips/source times
 ```
+
+Each comment belongs to a variant – apply it there (`-V <variant>`). Anchor types: `clip`,
+`range` (resolved through the clips it was drawn on) and `general` (whole video).
 
 For each comment:
 1. `clipkit reply k3 -s working`
@@ -101,15 +120,18 @@ For each comment:
 4. `clipkit reply k3 -s done -t "<what you changed, in German, one or two sentences>"`
    If a comment is ambiguous: `-s question -t "<Rückfrage>"` instead of guessing.
 
-Range anchors carry the version they were written on – map them via the clip list stored
-in the anchor, not by raw time, if the timeline changed since.
+Old range anchors without `from`/`to` only carry raw times of the version they were written
+on – map them via the stored clip list and the history (user trims shift later clips).
 
-The user may also trim in the UI (history entries by "user"); respect those values.
+The user may also trim in the UI (history entries by "user"); respect those values, but
+check them with `say` – if a trim cuts a word, say so in your reply.
+Run `clipkit verify` after every round and fix real findings even if nobody asked
+(leading silence, fragments) – mention it in a reply.
 
 ## 7. Final export
 
-`clipkit render --final -m "final"` → `renders/final_vN.mp4` (full resolution, originals,
-HDR tone-mapped). Tell the user the path.
+`clipkit render --final -m "final"` → `renders/<variant>/final_vN.mp4` (variant output
+resolution, originals, HDR tone-mapped). Tell the user the path.
 
 ## Extending
 

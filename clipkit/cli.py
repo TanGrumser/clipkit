@@ -1,17 +1,19 @@
 """clipkit command line. Run `clipkit <command> -h` for details."""
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
 from . import comments as cm
-from .project import PROJECT_GITIGNORE, SCHEMA, Project, timeline, validate
+from .project import SCHEMA, Project, timeline, validate, valid_variant_name
 from .util import fmt_time, log, parse_range, read_json, require_tools, write_json
 
 
-def _source_media(p, edit, sid, prefer_proxy=True):
-    proxy = p.proxy_path(sid)
-    return proxy if prefer_proxy and proxy.exists() else p.source_path(sid, edit)
+def _media(p, edit, name, prefer_proxy=True):
+    """A source id, or 'preview' for the variant's preview render."""
+    if name == "preview":
+        return p.render_dir(edit["variant"]) / "preview.mp4"
+    proxy = p.proxy_path(name)
+    return proxy if prefer_proxy and proxy.exists() else p.source_path(name, edit)
 
 
 # ---- setup --------------------------------------------------------------------
@@ -21,11 +23,14 @@ def cmd_init(a):
     p = Project(root)
     if p.edit_path.exists() and not a.force:
         raise SystemExit("edit.json exists (use --force to rescan sources)")
-    files = sorted(f for f in root.iterdir() if f.suffix.lower() in VIDEO_EXT | AUDIO_EXT and not f.name.startswith("."))
+    name = a.variant or "main"
+    if not valid_variant_name(name):
+        raise SystemExit("variant names: lowercase letters, digits, - and _")
     found = []
-    for f in files:
-        meta = probe(f)
-        found.append((meta.get("created") or "", f, meta))
+    for f in sorted(root.iterdir()):
+        if f.suffix.lower() in VIDEO_EXT | AUDIO_EXT and not f.name.startswith("."):
+            meta = probe(f)
+            found.append((meta.get("created") or "", f, meta))
     found.sort(key=lambda x: x[0])
     sources, counters = {}, {}
     prefix = {"screen": "scr", "camera": "cam", "audio": "aud"}
@@ -33,17 +38,12 @@ def cmd_init(a):
         kind = guess_kind(f, meta)
         counters[kind] = counters.get(kind, 0) + 1
         sources[f"{prefix[kind]}{counters[kind]}"] = {"path": f.name, "kind": kind, "meta": meta}
-    edit = {"schema": SCHEMA, "version": 0, "title": a.title or root.name,
-            "output": {"width": 1920, "height": 1080, "fps": 30},
-            "style": {}, "captions": {"enabled": True, "replace": {}},
-            "sources": sources, "clips": []}
-    p.save(edit, note="init", author="claude")
+    raw = {"schema": SCHEMA, "title": a.title or root.name, "style": {},
+           "captions": {"enabled": True, "replace": {}}, "sources": sources, "active": name,
+           "variants": {name: {"version": 1, "output": {"width": 1920, "height": 1080, "fps": 30}, "clips": []}}}
+    p.save_raw(raw, note="init")
     if not p.comments_path.exists():
         p.save_comments({"round": 1, "comments": []})
-    (root / ".gitignore").write_text(PROJECT_GITIGNORE) if not (root / ".gitignore").exists() else None
-    if not (root / ".git").exists():
-        subprocess.run(["git", "init", "-q"], cwd=root)
-    p.commit("init")
     for sid, s in sources.items():
         m = s["meta"]
         dims = f"{m.get('width')}x{m.get('height')}" if "width" in m else "audio"
@@ -53,14 +53,14 @@ def cmd_init(a):
 def cmd_ingest(a):
     from .media import ingest
     p = Project.find()
-    ingest(p, p.load(), a.sources or None, jobs=a.jobs)
+    ingest(p, p.load_raw(), a.sources or None, jobs=a.jobs)
 
 
 def cmd_sync(a):
     from .sync import find_offset, refine
     p = Project.find()
-    edit = p.load()
-    src = edit["sources"]
+    raw = p.load_raw()
+    src = raw["sources"]
     refs = [a.ref] if a.ref else [s for s, v in src.items() if v["kind"] == "screen" and v["meta"].get("has_audio")]
     cams = [a.source] if a.source else [s for s, v in src.items() if v["kind"] == "camera" and v["meta"].get("has_audio")]
     for cam in cams:
@@ -86,14 +86,14 @@ def cmd_sync(a):
         src[cam]["sync"] = {"group": ref_sync["group"], "offset": round(ref_sync["offset"] - lag, 4),
                             "confidence": round(conf, 2), "drift": round(drift, 4)}
         print(f"{cam} -> {ref}: {cam} time = {ref} time {lag:+.3f}s  (confidence {conf:.1f}, drift {drift*1000:.0f} ms)")
-    p.save(edit, note="sync")
+    p.save_raw(raw, note="sync")
 
 
 def cmd_transcribe(a):
     from .whisper import transcribe_segments
     p = Project.find()
-    edit = p.load()
-    sids = a.sources or [s for s, v in edit["sources"].items() if v["meta"].get("has_audio")]
+    raw = p.load_raw()
+    sids = a.sources or [s for s, v in raw["sources"].items() if v["meta"].get("has_audio")]
     for sid in sids:
         out = p.cache("transcripts", f"{sid}.json")
         if not out.exists() or a.force:
@@ -106,23 +106,56 @@ def cmd_transcribe(a):
             print(txt.read_text())
 
 
+# ---- variants -------------------------------------------------------------------------
+def cmd_variants(a):
+    p = Project.find()
+    raw = p.load_raw()
+    for name, v in raw["variants"].items():
+        e = p.load(name)
+        tl = timeline(e)
+        fr = v.get("forked_from")
+        origin = f"  (from {fr['variant']} v{fr['version']})" if fr else ""
+        print(f"{'*' if name == p.active(raw) else ' '} {name:12} v{v.get('version', 1):<4} {len(v['clips']):3} clips "
+              f"{fmt_time(tl[-1]['end']) if tl else '0:00'}  {e['output']['width']}x{e['output']['height']}{origin}")
+
+
+def cmd_fork(a):
+    p = Project.find()
+    raw = p.load_raw()
+    src = a.source or a.variant or p.active(raw)
+    p.fork(raw, src, a.name, a.note)
+    if a.use:
+        raw["active"] = a.name
+        p.save_raw(raw)
+    print(f"created variant {a.name} from {src}")
+
+
+def cmd_use(a):
+    p = Project.find()
+    raw = p.load_raw()
+    if a.name not in raw["variants"]:
+        raise SystemExit(f"unknown variant {a.name}")
+    raw["active"] = a.name
+    p.save_raw(raw)
+    print(f"active variant: {a.name}")
+
+
 # ---- looking & listening ---------------------------------------------------------
 def cmd_sheet(a):
     from .inspection import contact_sheet
     p = Project.find()
-    edit = p.load()
-    media = p.renders / "preview.mp4" if a.source == "preview" else _source_media(p, edit, a.source)
-    tag = f"{a.source}_{a.start:g}_{a.dur or 'all'}_{a.every:g}"
-    out = contact_sheet(media, p.cache("inspect", f"sheet_{tag}.jpg"), a.start, a.dur, a.every, a.cols)
-    print(out)
+    edit = p.load(a.variant)
+    tag = f"{edit['variant'] + '_' if a.source == 'preview' else ''}{a.source}_{a.start:g}_{a.dur or 'all'}_{a.every:g}"
+    print(contact_sheet(_media(p, edit, a.source), p.cache("inspect", f"sheet_{tag}.jpg"),
+                        a.start, a.dur, a.every, a.cols))
 
 
 def cmd_frame(a):
     from .inspection import frame
     p = Project.find()
-    edit = p.load()
-    media = p.renders / "preview.mp4" if a.source == "preview" else _source_media(p, edit, a.source, not a.original)
-    print(frame(media, a.t, p.cache("inspect", f"frame_{a.source}_{a.t:g}.jpg")))
+    edit = p.load(a.variant)
+    tag = f"{edit['variant'] + '_' if a.source == 'preview' else ''}{a.source}_{a.t:g}"
+    print(frame(_media(p, edit, a.source, not a.original), a.t, p.cache("inspect", f"frame_{tag}.jpg")))
 
 
 def cmd_energy(a):
@@ -156,8 +189,8 @@ def cmd_say(a):
 def cmd_edges(a):
     from .audio_analysis import edge_report
     p = Project.find()
-    edit = p.load()
     if a.clip:
+        edit = p.load(a.variant)
         c = next(c for c in edit["clips"] if c["id"] == a.clip)
         sid, s, e = c.get("audio_source", c["source"]), c["in"], c["out"]
     else:
@@ -168,34 +201,34 @@ def cmd_edges(a):
 
 def cmd_timeline(a):
     p = Project.find()
-    edit = p.load()
+    edit = p.load(a.variant)
     for r, c in zip(timeline(edit), edit["clips"]):
         extra = f" x{c['speed']}" if c.get("speed", 1) != 1 else ""
         extra += " mute" if c.get("mute") else ""
+        extra += f" music:{c['music']}" if c.get("music") else ""
         print(f"{c['id']:5} {fmt_time(r['start'])}-{fmt_time(r['end'])}  {c['source']}:{c['in']:.2f}-{c['out']:.2f}"
               f"{extra}  [{c.get('layout', 'full')}{'+' + c['camera'] if c.get('camera') else ''}]  {c.get('text', '')}")
     tl = timeline(edit)
-    print(f"total {fmt_time(tl[-1]['end']) if tl else '0'}  (v{edit['version']})")
+    print(f"total {fmt_time(tl[-1]['end']) if tl else '0'}  ({edit['variant']} v{edit['version']})")
 
 
 # ---- render & review ----------------------------------------------------------------
 def cmd_render(a):
     from .render.pipeline import render
     p = Project.find()
-    edit = p.load()
-    errs = validate(edit)
+    raw = p.load_raw()
+    name = a.variant or p.active(raw)
+    errs = validate(p.load(name))
     if errs:
         raise SystemExit("edit.json invalid:\n  " + "\n  ".join(errs))
-    v = p.save(edit, note=a.note)
-    p.commit(f"v{v}: {a.note or 'render'}")
-    out = render(p, "final" if a.final else "preview", jobs=a.jobs)
-    print(out)
+    p.save_raw(raw, note=a.note, only=[name])
+    print(render(p, "final" if a.final else "preview", jobs=a.jobs, variant=name))
 
 
 def cmd_verify(a):
     from .verify import verify
     p = Project.find()
-    issues = verify(p, p.load())
+    issues = verify(p, p.load(a.variant))
     for cid, msg in issues:
         print(f"{cid:5} {msg}")
     print(f"{len(issues)} issue(s)")
@@ -203,10 +236,13 @@ def cmd_verify(a):
 
 def cmd_comments(a):
     p = Project.find()
-    edit, data = p.load(), p.load_comments()
-    shown = [c for c in data["comments"] if a.all or c["status"] in ("open", "working", "question")]
+    raw, data = p.load_raw(), p.load_comments()
+    shown = [c for c in data["comments"] if (a.all or c["status"] in ("open", "working", "question"))
+             and (not a.variant or c.get("variant") == a.variant)]
     for c in shown:
-        print(f"{c['id']} [{c['status']}] round {c['round']} — {cm.describe_anchor(edit, c['anchor'])}")
+        v = c.get("variant") or p.active(raw)
+        where = cm.describe_anchor(p.load(v), c["anchor"]) if v in raw["variants"] else f"(variant {v} deleted)"
+        print(f"{c['id']} [{c['status']}] {v} · round {c['round']} — {where}")
         print(f"    {c['author']}: {c['text']}")
         for r in c["replies"]:
             print(f"    ↳ {r['author']}: {r['text']}")
@@ -217,7 +253,10 @@ def cmd_comments(a):
 def cmd_reply(a):
     p = Project.find()
     data = p.load_comments()
-    cm.reply(data, a.id, a.text, a.status, p.load()["version"])
+    c = next((c for c in data["comments"] if c["id"] == a.id), None)
+    if c is None:
+        raise SystemExit(f"no comment {a.id}")
+    cm.reply(data, a.id, a.text, a.status, p.load(c.get("variant"))["version"])
     p.save_comments(data)
 
 
@@ -233,6 +272,7 @@ def cmd_status(a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="clipkit", description=__doc__)
+    ap.add_argument("--variant", "-V", help="variant to work on (default: the active one)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def c(name, fn, help):
@@ -255,6 +295,14 @@ def main(argv=None):
     sp.add_argument("sources", nargs="*")
     sp.add_argument("--print", action="store_true")
     sp.add_argument("--force", action="store_true")
+    c("variants", cmd_variants, "list variants (* = active)")
+    sp = c("fork", cmd_fork, "duplicate a variant (default: the active one)")
+    sp.add_argument("name")
+    sp.add_argument("--from", dest="source")
+    sp.add_argument("--note", "-m")
+    sp.add_argument("--use", action="store_true", help="make the new variant active")
+    sp = c("use", cmd_use, "set the active variant")
+    sp.add_argument("name")
     sp = c("sheet", cmd_sheet, "contact sheet of a source (or 'preview')")
     sp.add_argument("source")
     sp.add_argument("--start", type=float, default=0)
@@ -286,7 +334,7 @@ def main(argv=None):
     sp.add_argument("--note", "-m", help="what changed in this version (shown in the UI)")
     sp.add_argument("--jobs", type=int, default=3)
     c("verify", cmd_verify, "find fragments, long pauses and repeated words at cuts")
-    sp = c("comments", cmd_comments, "list open review comments")
+    sp = c("comments", cmd_comments, "list open review comments (all variants unless --variant)")
     sp.add_argument("--all", action="store_true")
     sp = c("reply", cmd_reply, "answer / resolve a comment")
     sp.add_argument("id")
@@ -298,7 +346,7 @@ def main(argv=None):
     c("status", cmd_status, "render status")
 
     a = ap.parse_args(argv)
-    if a.cmd not in ("comments", "reply", "timeline", "status"):
+    if a.cmd not in ("comments", "reply", "timeline", "status", "variants", "fork", "use"):
         require_tools()
     a.fn(a)
 

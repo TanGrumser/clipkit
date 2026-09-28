@@ -1,12 +1,20 @@
-"""Project folder model: edit.json (timeline), comments.json and the .clipkit cache."""
+"""Project folder model: edit.json (sources + variants), comments.json and the .clipkit cache.
+
+edit.json holds shared sources/defaults and one or more *variants*. Each variant is a full,
+independent timeline (clips, output, music, overrides). Variants replace version control:
+duplicate a variant before a bigger change, or keep one per platform.
+Most code works on a *resolved* variant: a flat dict with sources, output, style,
+captions, clips, music, version and variant name.
+"""
 import copy
-import subprocess
+import re
 import time
 from pathlib import Path
 
 from .util import read_json, write_json, stable_hash
 
-SCHEMA = 1
+SCHEMA = 2
+SHARED_KEYS = ("title", "sources", "style", "captions")
 
 DEFAULT_STYLE = {
     "background": "#0d0f12",
@@ -14,17 +22,10 @@ DEFAULT_STYLE = {
     "captions": {"font": "/System/Library/Fonts/HelveticaNeue.ttc", "font_index": 1, "size": 54,
                  "max_chars": 26, "bottom": 70, "box_alpha": 170},
     "labels": {"size": 34},
-    "audio": {"chain": "highpass=f=80,afftdn=nf=-30:tn=1,acompressor=threshold=-24dB:ratio=3:attack=10:release=150,"
-                       "loudnorm=I=-16:TP=-1.5:LRA=9"},
+    "overlays": {"size": 36, "margin": 44},
+    "audio": {"voice": "highpass=f=80,afftdn=nf=-30:tn=1,acompressor=threshold=-24dB:ratio=3:attack=10:release=150",
+              "master": "loudnorm=I=-16:TP=-1.5:LRA=9"},
 }
-
-PROJECT_GITIGNORE = """# only the edit state is versioned, never media or caches
-*
-!.gitignore
-!edit.json
-!comments.json
-!history.json
-"""
 
 
 def deep_merge(base, over):
@@ -32,6 +33,39 @@ def deep_merge(base, over):
     for k, v in (over or {}).items():
         out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
     return out
+
+
+def upgrade(raw):
+    """schema 1 (single timeline) -> schema 2 (variants)."""
+    if "variants" in raw:
+        return raw
+    variant = {k: raw.pop(k) for k in ("output", "clips") if k in raw}
+    variant["version"] = raw.pop("version", 1)
+    raw["schema"] = SCHEMA
+    raw["active"] = "main"
+    raw["variants"] = {"main": variant}
+    return raw
+
+
+def resolve(raw, name):
+    if name not in raw["variants"]:
+        raise SystemExit(f"unknown variant '{name}' (available: {', '.join(raw['variants'])})")
+    v = raw["variants"][name]
+    return {
+        "variant": name,
+        "title": v.get("title", raw.get("title", "")),
+        "sources": raw["sources"],
+        "output": v["output"],
+        "style": deep_merge(raw.get("style", {}), v.get("style")),
+        "captions": deep_merge(raw.get("captions", {}), v.get("captions")),
+        "clips": v["clips"],
+        "music": v.get("music", []),
+        "version": v.get("version", 1),
+    }
+
+
+def valid_variant_name(name):
+    return bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name or ""))
 
 
 class Project:
@@ -57,9 +91,18 @@ class Project:
         p.parent.mkdir(parents=True, exist_ok=True)
         return p
 
+    def render_dir(self, variant):
+        d = self.renders / variant
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
     def source_path(self, sid, edit=None):
-        src = (edit or self.load())["sources"][sid]
+        src = (edit or self.load_raw())["sources"][sid]
         p = Path(src["path"])
+        return p if p.is_absolute() else self.root / p
+
+    def media_path(self, path):
+        p = Path(path).expanduser()
         return p if p.is_absolute() else self.root / p
 
     def proxy_path(self, sid):
@@ -69,36 +112,59 @@ class Project:
         return self.cache("audio", f"{sid}.wav" if rate == 48000 else f"{sid}.{rate // 1000}k.wav")
 
     # ---- edit.json -----------------------------------------------------------
-    def load(self):
-        e = read_json(self.edit_path)
-        if e is None:
+    def load_raw(self):
+        raw = read_json(self.edit_path)
+        if raw is None:
             raise SystemExit(f"{self.edit_path} missing")
-        return e
+        return upgrade(raw)
 
-    def style(self, edit=None):
-        return deep_merge(DEFAULT_STYLE, (edit or self.load()).get("style"))
+    def active(self, raw=None):
+        return (raw or self.load_raw()).get("active") or next(iter((raw or self.load_raw())["variants"]))
 
-    def save(self, edit, note=None, author="claude"):
-        """Write edit.json. The version is bumped whenever the content differs from the last
-        recorded version, which also catches direct edits of the file."""
+    def load(self, variant=None):
+        """Resolved variant (default: the active one)."""
+        raw = self.load_raw()
+        return resolve(raw, variant or self.active(raw))
+
+    def style(self, edit):
+        return deep_merge(DEFAULT_STYLE, edit.get("style"))
+
+    def save_raw(self, raw, note=None, author="claude", only=None):
+        """Write edit.json and bump the version of every variant whose resolved content changed
+        since its last history entry (this also catches direct edits of the file)."""
         hist = read_json(self.history_path, [])
-        h = content_hash(edit)
-        if hist and hist[-1].get("hash") == h:
-            if not self.edit_path.exists() or content_hash(self.load()) != h:
-                write_json(self.edit_path, edit)
-            return edit.get("version", hist[-1]["version"])
-        edit["version"] = (hist[-1]["version"] if hist else 0) + 1
-        write_json(self.edit_path, edit)
-        hist.append({"version": edit["version"], "time": int(time.time()), "author": author,
-                     "note": note or "", "hash": h})
-        write_json(self.history_path, hist)
-        return edit["version"]
+        last = {}
+        for h in hist:
+            last[h.get("variant", "main")] = h
+        bumped = {}
+        for name, v in raw["variants"].items():
+            if only and name not in only:
+                continue
+            r = resolve(raw, name)
+            r.pop("version")
+            h = stable_hash(r)
+            if last.get(name, {}).get("hash") == h:
+                continue
+            v["version"] = last[name]["version"] + 1 if name in last else v.get("version", 1)
+            hist.append({"variant": name, "version": v["version"], "time": int(time.time()),
+                         "author": author, "note": note or "", "hash": h})
+            bumped[name] = v["version"]
+        write_json(self.edit_path, raw)
+        if bumped:
+            write_json(self.history_path, hist)
+        return bumped
 
-    def commit(self, message):
-        if not (self.root / ".git").exists():
-            return
-        subprocess.run(["git", "add", "-A"], cwd=self.root, capture_output=True)
-        subprocess.run(["git", "commit", "-q", "-m", message], cwd=self.root, capture_output=True)
+    def fork(self, raw, src, name, note=None):
+        if not valid_variant_name(name):
+            raise SystemExit("variant names: lowercase letters, digits, - and _ (max 32)")
+        if name in raw["variants"]:
+            raise SystemExit(f"variant '{name}' exists")
+        v = copy.deepcopy(raw["variants"][src])
+        v["version"] = 1
+        v["forked_from"] = {"variant": src, "version": raw["variants"][src].get("version", 1)}
+        raw["variants"][name] = v
+        self.save_raw(raw, note=note or f"duplicated from {src} v{v['forked_from']['version']}", only=[name])
+        return v
 
     # ---- comments ------------------------------------------------------------
     def load_comments(self):
@@ -106,11 +172,6 @@ class Project:
 
     def save_comments(self, data):
         write_json(self.comments_path, data)
-
-
-def content_hash(edit):
-    e = {k: v for k, v in edit.items() if k != "version"}
-    return stable_hash(e)
 
 
 # ---- timing -------------------------------------------------------------------
@@ -151,6 +212,8 @@ def validate(edit):
             errs.append(f"{cid}: unknown source {c.get('source')}")
         if c.get("out", 0) <= c.get("in", 0):
             errs.append(f"{cid}: out <= in")
+        if c.get("music") not in (None, "duck", "full", "off"):
+            errs.append(f"{cid}: music must be duck | full | off")
         cam = c.get("camera")
         if cam:
             if cam not in edit["sources"]:
@@ -160,6 +223,9 @@ def validate(edit):
                     map_time(edit, c["source"], c["in"], cam)
                 except ValueError as ex:
                     errs.append(f"{cid}: {ex}")
+    for m in edit.get("music", []):
+        if "file" not in m:
+            errs.append("music entry without 'file'")
     return errs
 
 

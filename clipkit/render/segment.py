@@ -58,14 +58,26 @@ def plan(project, edit, clip, mode):
     caps = clip_captions(project, edit, clip)
     key = stable_hash({
         "r": RENDERER_VERSION, "mode": mode, "W": W, "H": H, "fps": fps,
-        "clip": {k: v for k, v in clip.items() if k not in ("text", "why", "id", "audio", "fade", "mute")},
+        "clip": {k: v for k, v in clip.items() if k not in ("text", "why", "id", "fade", "mute", "gain", "music")},
         "inputs": {r: [i["id"], round(i["start"], 4)] for r, i in inputs.items()},
         "framing": {i["sid"]: edit["sources"][i["sid"]].get("framing") for i in inputs.values()},
-        "style": {k: style[k] for k in ("background", "pip", "captions", "labels")},
+        "style": {k: style[k] for k in ("background", "pip", "captions", "labels", "overlays")},
         "captions": caps,
+        "captions_on": edit.get("captions", {}).get("enabled", True),
     })
     return {"fn": fn, "inputs": inputs, "W": W, "H": H, "fps": fps, "speed": speed,
             "frames": clip_frames(clip, fps), "captions": caps, "style": style, "key": key}
+
+
+def overlay_position(pos, w, h, W, H, style, s, captions_on=True):
+    m = round(style["overlays"]["margin"] * s)
+    cap = round((style["captions"]["bottom"] + 130) * s) if captions_on else m
+    xs = {"left": m, "center": (W - w) // 2, "right": W - w - m}
+    ys = {"top": m, "middle": (H - h) // 2, "bottom": H - h - cap}
+    v, _, hz = pos.partition("-")
+    if v not in ys:
+        raise ValueError(f"overlay position '{pos}': use top|middle|bottom[-left|-right]")
+    return xs.get(hz or "center", xs["center"]), ys[v]
 
 
 def render_clip(project, edit, clip, mode):
@@ -104,6 +116,13 @@ def render_clip(project, edit, clip, mode):
         img = project.cache("cards", p["key"], "label.png")
         text_card(clip["label"], img, p["style"], s, kind="label")
         v = g.overlay(v, g.input_image(img), round(48 * s), round(44 * s))
+    for k, o in enumerate(clip.get("overlays", [])):
+        img = project.cache("cards", p["key"], f"o{k}.png")
+        w, h = text_card(o["text"], img, p["style"], s, kind="overlay")
+        x, y = overlay_position(o.get("position", "top"), w, h, p["W"], p["H"], p["style"], s,
+                                edit.get("captions", {}).get("enabled", True))
+        a, b = o.get("start", 0), o.get("end", p["frames"] / p["fps"])
+        v = g.overlay(v, g.input_image(img), x, y, enable=f"between(t,{a:.3f},{b:.3f})")
 
     for extra in g.extra_inputs:
         args += extra

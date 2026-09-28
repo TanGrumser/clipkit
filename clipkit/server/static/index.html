@@ -10,6 +10,8 @@
 <header>
   <div class="brand">clipkit</div>
   <div id="title" class="title"></div>
+  <select id="variant" class="variant" title="Variante"></select>
+  <button id="fork" class="ghost small" title="Aktuelle Variante duplizieren">⧉ Duplizieren</button>
   <span id="version" class="pill"></span>
   <span id="status" class="pill status"></span>
   <div class="spacer"></div>
@@ -52,6 +54,8 @@
         <span class="muted">Kommentar zu</span>
         <span id="anchor" class="chip"></span>
         <button id="clearSel" class="ghost small hidden">× Bereich</button>
+        <div class="spacer"></div>
+        <button id="general" class="ghost small toggle" title="Kommentar zum ganzen Video statt zu einer Stelle">Allgemein</button>
       </div>
       <textarea id="text" rows="3" placeholder="Was soll ich ändern? (⌘↵ zum Hinzufügen)"></textarea>
       <div class="row">
