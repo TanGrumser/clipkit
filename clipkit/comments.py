@@ -1,0 +1,62 @@
+"""Review comments. Anchors reference clip ids (stable across edits) or a timeline
+range together with the version it was written against."""
+import time
+
+from .project import timeline
+from .util import fmt_time
+
+STATUSES = ("draft", "open", "working", "done", "question", "wontfix")
+
+
+def new_id(data):
+    nums = [int(c["id"][1:]) for c in data["comments"] if c["id"][1:].isdigit()]
+    return f"k{(max(nums) + 1) if nums else 1}"
+
+
+def add(data, text, anchor, author="user", status="draft"):
+    c = {"id": new_id(data), "author": author, "time": int(time.time()), "text": text,
+         "anchor": anchor, "status": status, "round": None, "replies": []}
+    data["comments"].append(c)
+    return c
+
+
+def submit_round(data):
+    n = data.get("round", 1)
+    ids = []
+    for c in data["comments"]:
+        if c["status"] == "draft":
+            c["status"], c["round"] = "open", n
+            ids.append(c["id"])
+    if ids:
+        data["round"] = n + 1
+    return n, ids
+
+
+def reply(data, cid, text, status=None, version=None, author="claude"):
+    c = next((c for c in data["comments"] if c["id"] == cid), None)
+    if c is None:
+        raise SystemExit(f"no comment {cid}")
+    if status:
+        if status not in STATUSES:
+            raise SystemExit(f"status must be one of {STATUSES}")
+        c["status"] = status
+    if text:
+        c["replies"].append({"author": author, "text": text, "time": int(time.time()), "version": version})
+    return c
+
+
+def describe_anchor(edit, anchor):
+    tl = {r["id"]: r for r in timeline(edit)}
+    clips = {c["id"]: c for c in edit["clips"]}
+    if anchor["type"] == "clip":
+        cid = anchor["clip"]
+        if cid not in tl:
+            return f"clip {cid} (no longer in the timeline)"
+        r, c = tl[cid], clips[cid]
+        at = anchor.get("at", 0)
+        src_t = c["in"] + at * c.get("speed", 1)
+        return (f"clip {cid} +{at:.2f}s  (timeline {fmt_time(r['start'] + at)}, "
+                f"{c['source']} @ {src_t:.2f}s, layout {c.get('layout')})")
+    s, e = anchor["start"], anchor["end"]
+    return (f"range {fmt_time(s)}-{fmt_time(e)} (written on v{anchor.get('version')}; "
+            f"clips then: {', '.join(anchor.get('clips', []))})")

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clipkit</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">clipkit</div>
+  <div id="title" class="title"></div>
+  <span id="version" class="pill"></span>
+  <span id="status" class="pill status"></span>
+  <div class="spacer"></div>
+  <button id="rerender" class="ghost" title="Vorschau neu rendern">↻ Rendern</button>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="player">
+      <video id="video" controls playsinline preload="auto"></video>
+      <div id="empty" class="empty hidden">Noch keine Vorschau gerendert.</div>
+    </div>
+
+    <div class="timeline-wrap">
+      <div class="tl-toolbar">
+        <span id="clock" class="mono">0:00.00 / 0:00.00</span>
+        <span class="hint">Klick = springen · Ziehen = Bereich markieren · Leertaste = Play</span>
+        <div class="spacer"></div>
+        <button class="ghost small" id="zoomOut">−</button>
+        <button class="ghost small" id="zoomIn">+</button>
+      </div>
+      <div id="scroller" class="scroller">
+        <div id="track" class="track">
+          <div id="ruler" class="ruler"></div>
+          <div id="clips" class="clips"></div>
+          <canvas id="wave" class="wave"></canvas>
+          <div id="marks" class="marks"></div>
+          <div id="selection" class="selection hidden"></div>
+          <div id="playhead" class="playhead"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="inspector" class="inspector"></div>
+  </section>
+
+  <aside class="side">
+    <div class="composer">
+      <div class="anchor-line">
+        <span class="muted">Kommentar zu</span>
+        <span id="anchor" class="chip"></span>
+        <button id="clearSel" class="ghost small hidden">× Bereich</button>
+      </div>
+      <textarea id="text" rows="3" placeholder="Was soll ich ändern? (⌘↵ zum Hinzufügen)"></textarea>
+      <div class="row">
+        <button id="add">Hinzufügen</button>
+        <div class="spacer"></div>
+        <button id="submit" class="primary">Runde abschicken</button>
+      </div>
+    </div>
+    <div class="tabs">
+      <button data-tab="open" class="tab active">Kommentare</button>
+      <button data-tab="done" class="tab">Erledigt</button>
+      <button data-tab="history" class="tab">Verlauf</button>
+    </div>
+    <div id="list" class="list"></div>
+  </aside>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
